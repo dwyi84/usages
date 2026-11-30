@@ -58,6 +58,13 @@ public struct L10n {
     public static var today: String { isKorean ? "오늘" : "Today" }
     public static var yesterday: String { isKorean ? "어제" : "Yesterday" }
     public static var last30Days: String { isKorean ? "최근 30일" : "Last 30 Days" }
+    public static var thisWeek: String { isKorean ? "이번 주" : "This Week" }
+    public static var managementKeyShort: String { isKorean ? "관리 키 필요" : "Management Key" }
+    public static var managementKeyRequired: String {
+        isKorean
+            ? "OpenRouter 일별 트렌드는 관리 키(management key)가 있어야 표시됩니다."
+            : "OpenRouter daily trends require a management key."
+    }
     public static var moveUp: String { isKorean ? "위로 이동" : "Move Up" }
     public static var moveDown: String { isKorean ? "아래로 이동" : "Move Down" }
     

@@ -271,9 +271,22 @@ public final class OpenRouterProvider: @unchecked Sendable {
             peakTok = peak.tokens
         }
         
-        let recentLog = (keyInfo != nil && (keyInfo?.usageTotal ?? 0) > 0)
-            ? (L10n.isKorean ? "프롬프트: \(keyInfo?.promptTokens ?? 0) · 완성: \(keyInfo?.completionTokens ?? 0)" : "Prompt: \(keyInfo?.promptTokens ?? 0) · Comp: \(keyInfo?.completionTokens ?? 0)")
-            : (L10n.isKorean ? "API 키 정상 연동됨" : "API Key Connected")
+        // A regular inference key cannot access /activity (HTTP 403). Explain
+        // why the chart is empty instead of showing a misleading
+        // "Prompt: 0 · Comp: 0" badge. Weekly/monthly spend still comes from
+        // /api/v1/key and remains visible in the trend card.
+        let recentLog: String
+        if !hasActivity, keyInfo != nil {
+            recentLog = L10n.isKorean
+                ? "일별 트렌드는 관리 키(management key)가 필요합니다"
+                : "Daily trend requires an OpenRouter management key"
+        } else if keyInfo != nil && (keyInfo?.usageTotal ?? 0) > 0 {
+            recentLog = L10n.isKorean
+                ? "프롬프트: \(keyInfo?.promptTokens ?? 0) · 완성: \(keyInfo?.completionTokens ?? 0)"
+                : "Prompt: \(keyInfo?.promptTokens ?? 0) · Comp: \(keyInfo?.completionTokens ?? 0)"
+        } else {
+            recentLog = L10n.isKorean ? "API 키 정상 연동됨" : "API Key Connected"
+        }
         
         return UsageTrendSummary(
             todaySpendUSD: todaySpend,
@@ -288,7 +301,9 @@ public final class OpenRouterProvider: @unchecked Sendable {
             dailyAvgTokens: last30DaysTokens / 30,
             peakDateLabel: peakLabel,
             peakTokens: peakTok,
-            recentActivityLog: recentLog
+            recentActivityLog: recentLog,
+            weeklySpendUSD: keyInfo?.usageWeekly,
+            tokensAvailable: hasActivity
         )
     }
 }

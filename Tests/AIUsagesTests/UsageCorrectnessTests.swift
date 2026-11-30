@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import AppKit
 import SwiftUI
+import SQLite3
 @testable import AIUsages
 
 @Suite("Usage correctness")
@@ -263,5 +264,76 @@ struct UsageCorrectnessTests {
             return
         }
         #expect(image.size.width > 0 && image.size.height > 0)
+    }
+    
+    // MARK: - Google AI Pro trend sources
+    
+    @Test("Merges Antigravity CLI and ACP databases without double counting")
+    func mergesAntigravityDatabases() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aiusages-trend-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        
+        let cliDB = directory.appendingPathComponent("antigravity-cli.db").path
+        let acpDB = directory.appendingPathComponent("antigravity-acp.db").path
+        
+        try makeSummaryDB(path: cliDB, statements: [
+            """
+            INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time)
+            VALUES ('conv-a', 'A', 100, datetime('now', '-2 days'));
+            """,
+            """
+            INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time)
+            VALUES ('conv-b', 'B', 50, datetime('now', '-1 day'));
+            """
+        ])
+        try makeSummaryDB(path: acpDB, statements: [
+            // Same conversation copied into the ACP data directory. The later
+            // (larger) row must win instead of summing both copies.
+            """
+            INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time)
+            VALUES ('conv-a', 'A', 120, datetime('now', '-2 days'));
+            """,
+            """
+            INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time)
+            VALUES ('conv-c', 'C', 200, datetime('now'));
+            """
+        ])
+        
+        let merged = GoogleAIProvider.readAntigravityRows(dbPaths: [cliDB, acpDB])
+        
+        #expect(merged.rows.count == 3)
+        #expect(merged.rows.values.reduce(0) { $0 + $1.steps } == 370)
+        #expect(merged.latest?.title == "C")
+    }
+    
+    private func makeSummaryDB(path: String, statements: [String]) throws {
+        var db: OpaquePointer?
+        guard sqlite3_open(path, &db) == SQLITE_OK else {
+            throw TestDBError(message: "Could not open \(path)")
+        }
+        defer { sqlite3_close(db) }
+        
+        let schema = """
+        CREATE TABLE conversation_summaries (
+            conversation_id text PRIMARY KEY,
+            title text NOT NULL DEFAULT '',
+            step_count integer NOT NULL DEFAULT 0,
+            last_modified_time datetime NOT NULL
+        );
+        """
+        guard sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK else {
+            throw TestDBError(message: "Could not create schema in \(path)")
+        }
+        for statement in statements {
+            guard sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK else {
+                throw TestDBError(message: "Could not run statement in \(path)")
+            }
+        }
+    }
+    
+    private struct TestDBError: Error {
+        let message: String
     }
 }

@@ -20,7 +20,9 @@ A featherweight, native **macOS menu bar utility** for monitoring real-time quot
 
 - **Adaptive Vertical Segmented Gauges** — borderless, razor-sharp Retina segmented bars in your menu bar. Dynamically renders 1, 2, or 3 bars according to your active providers. Color automatically shifts from vibrant battery green to amber (≤35%) and critical red (≤15%).
 - **Dual Dashboard Modes** — seamlessly toggle between **Quotas (한도 쿼터)** for subscription models (OpenCode Go, Google AI Pro) and **Tokens & Cost (토큰 & 비용)** for pay-as-you-go APIs (OpenRouter balance, today/month spend, token volume).
-- **Hybrid Provider Management** — auto-detects locally installed developer tools (OpenCode SQLite DB, Antigravity CLI) with clear badges, placing active providers on top with easy checkbox controls.
+- **Hybrid Provider Management** — auto-detects locally installed developer tools (OpenCode SQLite DB, Antigravity CLI/ACP) with clear badges, placing active providers on top with easy checkbox controls.
+- **Unified Antigravity Trend** — merges the Antigravity CLI and ACP (T3 Code, Zed, …) conversation databases so switching clients no longer hides recent Google AI Pro usage.
+- **Transparent OpenRouter Trends** — an inference key still shows balance and weekly/monthly spend; the 30-day daily chart unlocks with an OpenRouter management key.
 - **Lightweight High-Speed REST Engine** — queries Google Cloud Code and OpenCode endpoints directly via sub-second REST API calls (0.2s) with automatic CLI fallback, saving CPU and battery.
 - **Safe Rate-Limit Resilient Polling** — configurable intervals (1m, 3m, 5m default, 15m) with automatic exponential backoff on HTTP 429 and stale-while-revalidate caching.
 - **Dynamic Renewal & Refresh Timers** — live countdowns for 5-hour rolling windows, weekly quotas, and monthly billing subscription renew dates (`Refreshes in Xh Ym` / `Renews in Xd Yh`).

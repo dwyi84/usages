@@ -725,41 +725,128 @@ public final class GoogleAIProvider: @unchecked Sendable {
         }
     }
     
-    private func fetchLocalUsageTrend() -> UsageTrendSummary {
-        let dbPath = ("~/.gemini/antigravity-cli/conversation_summaries.db" as NSString).expandingTildeInPath
-        guard FileManager.default.fileExists(atPath: dbPath) else { return UsageTrendSummary() }
+    struct AntigravityTrendRow {
+        let day: String
+        let steps: Int
+        let lastModified: String
+        let title: String
+    }
+    
+    /// Antigravity writes a `conversation_summaries` table for every client
+    /// that embeds it. The CLI uses `~/.gemini/antigravity-cli`, while ACP
+    /// clients (T3 Code, Zed, …) keep their own data directories. Reading only
+    /// the CLI database made recent usage disappear whenever the user switched
+    /// clients, so discover every known database and merge them.
+    private static func antigravitySummaryDatabasePaths() -> [String] {
+        let home = NSHomeDirectory()
+        var candidates = [
+            "\(home)/.gemini/antigravity-cli/conversation_summaries.db",
+            "\(home)/.gemini/antigravity-acp/conversation_summaries.db",
+            "\(home)/.antigravity/conversation_summaries.db",
+            "\(home)/Library/Application Support/antigravity/conversation_summaries.db",
+            "\(home)/Library/Application Support/Antigravity/conversation_summaries.db",
+            "\(home)/Library/Application Support/Antigravity ACP/conversation_summaries.db"
+        ]
         
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return UsageTrendSummary() }
-        defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 1_000)
-        
-        // `last_modified_time` is stored as UTC ("...+00:00"). Grouping with
-        // plain date() bucketed usage by UTC day, while the UI compares against
-        // local calendar days. In KST every event between 00:00 and 08:59 was
-        // attributed to the previous day. Convert to local before grouping.
-        let query = """
-        SELECT 
-            date(last_modified_time, 'localtime') as day, 
-            sum(step_count) as steps 
-        FROM conversation_summaries 
-        WHERE datetime(last_modified_time) >= datetime('now', '-35 days') 
-        GROUP BY day 
-        ORDER BY day ASC;
-        """
-        
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK else { return UsageTrendSummary() }
-        defer { sqlite3_finalize(stmt) }
-        
-        var stepsByDate: [String: Int] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let dStr = sqlite3_column_text(stmt, 0) {
-                let day = String(cString: dStr)
-                let steps = Int(sqlite3_column_int64(stmt, 1))
-                stepsByDate[day] = steps
+        // T3 Code runs Antigravity through its ACP adapter and stores the data
+        // under a per-provider directory instead of ~/.gemini.
+        let t3Root = "\(home)/.t3/userdata/providers/antigravity"
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: t3Root) {
+            for entry in entries where !entry.hasPrefix(".") {
+                candidates.append("\(t3Root)/\(entry)/antigravity-acp/conversation_summaries.db")
             }
         }
+        
+        var seen = Set<String>()
+        return candidates.filter { path in
+            guard seen.insert(path).inserted else { return false }
+            return FileManager.default.fileExists(atPath: path)
+        }
+    }
+    
+    /// Reads every discovered Antigravity database and merges rows by
+    /// conversation id, so a session copied between data directories is never
+    /// counted twice. Internal so the merge can be tested with temporary DBs.
+    static func readAntigravityRows(
+        dbPaths: [String]
+    ) -> (rows: [String: AntigravityTrendRow], latest: AntigravityTrendRow?) {
+        var rowsByConversation: [String: AntigravityTrendRow] = [:]
+        var latestRow: AntigravityTrendRow?
+        
+        for dbPath in dbPaths {
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { continue }
+            defer { sqlite3_close(db) }
+            sqlite3_busy_timeout(db, 1_000)
+            
+            // `last_modified_time` is stored as UTC ("...+00:00"). Grouping with
+            // plain date() bucketed usage by UTC day, while the UI compares against
+            // local calendar days. In KST every event between 00:00 and 08:59 was
+            // attributed to the previous day. Convert to local before grouping.
+            let query = """
+            SELECT conversation_id, title, step_count,
+                   date(last_modified_time, 'localtime') as day,
+                   last_modified_time
+            FROM conversation_summaries
+            WHERE datetime(last_modified_time) >= datetime('now', '-35 days')
+            ORDER BY last_modified_time ASC;
+            """
+            
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    guard let idPtr = sqlite3_column_text(stmt, 0),
+                          let dayPtr = sqlite3_column_text(stmt, 3) else { continue }
+                    
+                    let id = String(cString: idPtr)
+                    let steps = Int(sqlite3_column_int64(stmt, 2))
+                    let day = String(cString: dayPtr)
+                    let modified = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? ""
+                    let title = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+                    let row = AntigravityTrendRow(day: day, steps: steps, lastModified: modified, title: title)
+                    
+                    if let existing = rowsByConversation[id] {
+                        if row.steps > existing.steps || (row.steps == existing.steps && row.lastModified > existing.lastModified) {
+                            rowsByConversation[id] = row
+                        }
+                    } else {
+                        rowsByConversation[id] = row
+                    }
+                }
+                sqlite3_finalize(stmt)
+            }
+            
+            // Keep the recent-session badge working even when the latest session
+            // is older than the 35-day chart window.
+            let latestQuery = "SELECT title, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 1;"
+            var latestStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, latestQuery, -1, &latestStmt, nil) == SQLITE_OK {
+                if sqlite3_step(latestStmt) == SQLITE_ROW {
+                    let steps = Int(sqlite3_column_int64(latestStmt, 1))
+                    let modified = sqlite3_column_text(latestStmt, 2).map { String(cString: $0) } ?? ""
+                    let title = sqlite3_column_text(latestStmt, 0).map { String(cString: $0) } ?? ""
+                    let row = AntigravityTrendRow(day: "", steps: steps, lastModified: modified, title: title)
+                    if latestRow == nil || modified > latestRow!.lastModified {
+                        latestRow = row
+                    }
+                }
+                sqlite3_finalize(latestStmt)
+            }
+        }
+        
+        return (rowsByConversation, latestRow)
+    }
+    
+    private func fetchLocalUsageTrend() -> UsageTrendSummary {
+        let dbPaths = Self.antigravitySummaryDatabasePaths()
+        guard !dbPaths.isEmpty else { return UsageTrendSummary() }
+        
+        let merged = Self.readAntigravityRows(dbPaths: dbPaths)
+        var stepsByDate: [String: Int] = [:]
+        for row in merged.rows.values {
+            stepsByDate[row.day, default: 0] += row.steps
+        }
+        let latestRow = merged.latest
         
         let calendar = Calendar(identifier: .gregorian)
         let now = Date()
@@ -825,18 +912,9 @@ public final class GoogleAIProvider: @unchecked Sendable {
         }
         
         var recentLog = ""
-        let logQuery = "SELECT title, step_count FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 1;"
-        var logStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, logQuery, -1, &logStmt, nil) == SQLITE_OK {
-            if sqlite3_step(logStmt) == SQLITE_ROW {
-                if let tStr = sqlite3_column_text(logStmt, 0) {
-                    let title = String(cString: tStr)
-                    let steps = Int(sqlite3_column_int64(logStmt, 1))
-                    let cleanTitle = title.count > 20 ? "\(title.prefix(18))..." : title
-                    recentLog = L10n.isKorean ? "최근 세션: \(cleanTitle) (\(steps) steps)" : "Recent: \(cleanTitle) (\(steps) steps)"
-                }
-            }
-            sqlite3_finalize(logStmt)
+        if let latest = latestRow {
+            let cleanTitle = latest.title.count > 20 ? "\(latest.title.prefix(18))..." : latest.title
+            recentLog = L10n.isKorean ? "최근 세션: \(cleanTitle) (\(latest.steps) steps)" : "Recent: \(cleanTitle) (\(latest.steps) steps)"
         }
         
         return UsageTrendSummary(

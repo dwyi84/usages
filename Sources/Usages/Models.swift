@@ -392,6 +392,12 @@ public struct UsageTrendSummary: Sendable {
     public var metricUnit: UsageMetricUnit
     public var costAvailable: Bool
     
+    // OpenRouter only returns per-day activity for management keys. With a
+    // regular inference key the weekly/monthly counters are still available,
+    // but daily tokens and the 30-day chart cannot be built.
+    public var weeklySpendUSD: Double?
+    public var tokensAvailable: Bool
+    
     public init(
         todaySpendUSD: Double = 0.0,
         todayTokens: Int = 0,
@@ -407,7 +413,9 @@ public struct UsageTrendSummary: Sendable {
         peakTokens: Int = 0,
         recentActivityLog: String = "",
         metricUnit: UsageMetricUnit = .tokens,
-        costAvailable: Bool = true
+        costAvailable: Bool = true,
+        weeklySpendUSD: Double? = nil,
+        tokensAvailable: Bool = true
     ) {
         self.todaySpendUSD = todaySpendUSD
         self.todayTokens = todayTokens
@@ -424,6 +432,8 @@ public struct UsageTrendSummary: Sendable {
         self.recentActivityLog = recentActivityLog
         self.metricUnit = metricUnit
         self.costAvailable = costAvailable
+        self.weeklySpendUSD = weeklySpendUSD
+        self.tokensAvailable = tokensAvailable
     }
 }
 

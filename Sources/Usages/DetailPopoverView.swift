@@ -896,7 +896,18 @@ struct ProviderTrendView: View {
                     
                     Spacer()
                     
-                    MiniSparklineView(bars: trend.dailyBars)
+                    if trend.tokensAvailable {
+                        MiniSparklineView(bars: trend.dailyBars)
+                    } else {
+                        HStack(spacing: 3) {
+                            Image(systemName: "key.slash")
+                                .font(.system(size: 8.5))
+                            Text(L10n.managementKeyShort)
+                                .font(.system(size: 9, weight: .medium))
+                        }
+                        .foregroundColor(DS.textSecondary)
+                        .help(L10n.managementKeyRequired)
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -908,6 +919,9 @@ struct ProviderTrendView: View {
             metricRow(label: L10n.today, spend: trend.todaySpendUSD, tokens: trend.todayTokens)
             metricRow(label: L10n.yesterday, spend: trend.yesterdaySpendUSD, tokens: trend.yesterdayTokens)
             metricRow(label: L10n.last30Days, spend: trend.last30DaysSpendUSD, tokens: trend.last30DaysTokens)
+            if let weeklySpend = trend.weeklySpendUSD {
+                metricRow(label: L10n.thisWeek, spend: weeklySpend, tokens: 0, compact: true)
+            }
             
             SoftDivider()
             
@@ -994,6 +1008,7 @@ struct ProviderTrendView: View {
     }
     
     private func formatTokenCount(_ count: Int) -> String {
+        guard trend.tokensAvailable else { return "—" }
         let unit = trend.metricUnit.label
         if count >= 1_000_000_000 {
             return String(format: "%.1fB %@", Double(count) / 1_000_000_000.0, unit)
@@ -1057,7 +1072,7 @@ struct DetailedTrendPopoverView: View {
             HStack(spacing: 8) {
                 MetricCard(
                     title: summary.metricUnit.title,
-                    value: formatTokens(summary.last30DaysTokens),
+                    value: summary.tokensAvailable ? formatTokens(summary.last30DaysTokens) : "—",
                     color: .primary
                 )
                 
@@ -1069,13 +1084,13 @@ struct DetailedTrendPopoverView: View {
                 
                 MetricCard(
                     title: L10n.dailyAverage,
-                    value: formatTokens(summary.last30DaysTokens / max(dailyPoints.count, 1)),
+                    value: summary.tokensAvailable ? formatTokens(summary.last30DaysTokens / max(dailyPoints.count, 1)) : "—",
                     color: .accentColor
                 )
                 
                 MetricCard(
                     title: L10n.peakDay,
-                    value: peakPoint != nil && (peakPoint?.tokens ?? 0) > 0 ? "\(peakPoint!.dateLabel): \(formatTokens(peakPoint!.tokens))" : "-",
+                    value: summary.tokensAvailable && peakPoint != nil && (peakPoint?.tokens ?? 0) > 0 ? "\(peakPoint!.dateLabel): \(formatTokens(peakPoint!.tokens))" : "-",
                     color: .primary
                 )
             }
@@ -1124,6 +1139,15 @@ struct DetailedTrendPopoverView: View {
                             .monospacedDigit()
                             .foregroundColor(.green)
                             .frame(width: 58, alignment: .trailing)
+                    }
+                } else if !summary.tokensAvailable {
+                    HStack(spacing: 4) {
+                        Image(systemName: "key.slash")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(DS.textSecondary)
+                        Text(L10n.managementKeyRequired)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(DS.textSecondary)
                     }
                 } else {
                     HStack(spacing: 4) {
