@@ -8,7 +8,10 @@ echo "==> Building AI Usages in release mode..."
 swift build -c release
 
 APP_NAME="AI Usages.app"
-APP_DIR="$DIR/build/$APP_NAME"
+# Keep the development bundle in a hidden directory. Spotlight indexes app
+# bundles under ordinary repo directories, which made the build copy appear as
+# a second "AI Usages" in Launchpad next to the installed /Applications copy.
+APP_DIR="$DIR/.appbuild/$APP_NAME"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"

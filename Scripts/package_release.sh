@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ROOT/Resources/Info.plist")"
-APP_BUNDLE="$ROOT/build/AI Usages.app"
+APP_BUNDLE="$ROOT/.appbuild/AI Usages.app"
 DIST_DIR="$ROOT/dist"
 
 echo "==> Building AI Usages release bundle..."

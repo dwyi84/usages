@@ -3,6 +3,7 @@ dist/
 .swiftpm/
 .DS_Store
 build/
+.appbuild/
 
 # Linux / GNOME extension
 __pycache__/

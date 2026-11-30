@@ -15,7 +15,7 @@ sleep 1
 
 echo "==> Installing AI Usages to /Applications/AI Usages.app..."
 rm -rf "$TARGET_APP"
-cp -R "$DIR/build/AI Usages.app" "$TARGET_APP"
+cp -R "$DIR/.appbuild/AI Usages.app" "$TARGET_APP"
 
 # Quarantine 속성 제거
 xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
