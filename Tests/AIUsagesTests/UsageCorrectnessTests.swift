@@ -270,16 +270,16 @@ struct UsageCorrectnessTests {
     
     @Test("Fills groups omitted by the daily quota response without overwriting fresh values")
     func mergesPartialQuotaResponses() {
-        // The daily endpoint can return only Claude/3P after a Gemini reset,
-        // while the legacy cloud endpoint still has the refreshed Gemini
-        // buckets. The daily Claude value must win; Gemini must be filled in.
+        // The daily endpoint can return only Claude/3P after a Gemini reset.
+        // The CLI then supplies the Gemini buckets. The daily Claude value must
+        // win; Gemini must be filled in.
         var daily = GoogleAIGroupLimits(
             claudeWeeklyRemainingPercent: 50,
             claudeWeeklyResetString: "3d 7h",
             claudeFiveHourRemainingPercent: 100,
             claudeFiveHourResetString: "Quota available"
         )
-        let cloud = GoogleAIGroupLimits(
+        let cli = GoogleAIGroupLimits(
             geminiWeeklyRemainingPercent: 100,
             geminiWeeklyResetString: "7d 0h",
             geminiFiveHourRemainingPercent: 100,
@@ -290,12 +290,40 @@ struct UsageCorrectnessTests {
             claudeFiveHourResetString: "2h 0m"
         )
         
-        GoogleAIProvider.mergeMissingQuota(&daily, from: cloud)
+        GoogleAIProvider.mergeMissingQuota(&daily, from: cli)
         
         #expect(daily.geminiWeeklyRemainingPercent == 100)
         #expect(daily.geminiFiveHourRemainingPercent == 100)
         #expect(daily.claudeWeeklyRemainingPercent == 50)
         #expect(daily.claudeWeeklyResetString == "3d 7h")
+    }
+    
+    @Test("Detects a daily quota response without the Gemini group")
+    func detectsMissingGeminiGroup() {
+        let claudeOnly = GoogleAIGroupLimits(
+            claudeWeeklyRemainingPercent: 50,
+            claudeFiveHourRemainingPercent: 100
+        )
+        let bothGroups = GoogleAIGroupLimits(
+            geminiWeeklyRemainingPercent: 75,
+            geminiFiveHourRemainingPercent: 1,
+            claudeWeeklyRemainingPercent: 50,
+            claudeFiveHourRemainingPercent: 100
+        )
+        
+        #expect(GoogleAIProvider.isMissingGeminiGroup(claudeOnly))
+        #expect(!GoogleAIProvider.isMissingGeminiGroup(bothGroups))
+    }
+    
+    @Test("Extracts the Antigravity mint changelist from the CLI binary")
+    func extractsAntigravityClientBuild() {
+        let changelist = Data("...changelist 1033148117 with baseline 1033148117 in a mint client...".utf8)
+        #expect(GoogleAIProvider.extractClientBuild(from: changelist) == "1033148117")
+        
+        let googleSrc = Data("googlefile:/google_src/files/1796096583/depot/google3".utf8)
+        #expect(GoogleAIProvider.extractClientBuild(from: googleSrc) == "1796096583")
+        
+        #expect(GoogleAIProvider.extractClientBuild(from: Data("no build here".utf8)) == nil)
     }
     
     // MARK: - Google AI Pro trend sources

@@ -26,6 +26,7 @@ public final class GoogleAIProvider: @unchecked Sendable {
     private var rateLimitUntil: Date?
     private var cachedOAuthClient: (clientId: String, clientSecret: String)?
     private var cachedOAuthToken: (refreshToken: String, accessToken: String, expiresAt: Date)?
+    private var cachedClientBuild: String?
     
     public init() {}
     
@@ -59,6 +60,21 @@ public final class GoogleAIProvider: @unchecked Sendable {
         // 1. 직접 경량 REST API 호출 시도 (0.2~0.3초 초고속, 배터리 절약)
         // Argon이 Gemini Models에 통합되어 REST만으로 전체 그룹(Gemini Models, Claude & GPT)을 모두 조회할 수 있다.
         if let directLimits = await fetchViaDirectRest() {
+            if Self.isMissingGeminiGroup(directLimits) {
+                // The daily endpoint occasionally returns only Claude/3P. Fill
+                // the missing Gemini buckets from agy instead of replacing them
+                // with nil (which used to render as a stuck 0%).
+                if let cliLimits = await fetchViaAgyCli() {
+                    var merged = directLimits
+                    Self.mergeMissingQuota(&merged, from: cliLimits)
+                    cachedLimits = merged
+                    rateLimitUntil = nil
+                    return buildSnapshot(status: .normal)
+                }
+                // Partial REST and no CLI data: keep the last known snapshot
+                // rather than overwriting live Gemini values with 0%.
+                return buildSnapshot(status: .warning)
+            }
             cachedLimits = directLimits
             rateLimitUntil = nil
             return buildSnapshot(status: .normal)
@@ -228,78 +244,117 @@ public final class GoogleAIProvider: @unchecked Sendable {
     }
     
     private func performRestQuotaRequest(accessToken: String) async -> RestFetchOutcome {
-        // The daily endpoint is authoritative for the buckets it returns, but
-        // after a quota reset it can omit the Gemini group entirely while still
-        // returning the Claude/3P group. The legacy cloud endpoint then has the
-        // fresh Gemini values. Query both and merge only the missing groups, so
-        // a partial daily response can no longer overwrite Gemini with nil/0%.
-        let endpoints = [
-            "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
-        ]
+        // The daily endpoint is the only source with live buckets. The legacy
+        // cloud endpoint reports stale/static values (e.g. Gemini stuck at
+        // 100%), so it must not be used as a fallback.
+        guard let url = URL(string: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary") else {
+            return .failed
+        }
         
         let projects = ["aicode-consumers", "default-cli-project", ""]
-        var merged = GoogleAIGroupLimits()
-        var sawSuccess = false
         var sawUnauthorized = false
         var rateLimitedResponse: HTTPURLResponse?
+        let userAgent = currentAntigravityUserAgent()
         
-        for urlStr in endpoints {
-            guard let url = URL(string: urlStr) else { continue }
+        for project in projects {
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            request.timeoutInterval = 6.0
             
-            for project in projects {
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let bodyDict = project.isEmpty ? [:] : ["project": project]
+            request.httpBody = try? JSONSerialization.data(withJSONObject: bodyDict)
+            
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse else { continue }
                 
-                #if arch(arm64)
-                let arch = "arm64"
-                #else
-                let arch = "amd64"
-                #endif
-                request.setValue("antigravity/2.24.0 (aidev_client; os_type=darwin; arch=\(arch))", forHTTPHeaderField: "User-Agent")
-                request.timeoutInterval = 6.0
-                
-                let bodyDict = project.isEmpty ? [:] : ["project": project]
-                request.httpBody = try? JSONSerialization.data(withJSONObject: bodyDict)
-                
-                do {
-                    let (data, response) = try await URLSession.shared.data(for: request)
-                    guard let http = response as? HTTPURLResponse else { continue }
-                    
-                    if http.statusCode == 429 {
-                        rateLimitedResponse = rateLimitedResponse ?? http
-                        continue
-                    }
-                    
-                    if http.statusCode == 401 {
-                        sawUnauthorized = true
-                        break
-                    }
-                    
-                    if (200..<300).contains(http.statusCode) {
-                        if let limits = parseRestQuotaJson(data: data) {
-                            Self.mergeMissingQuota(&merged, from: limits)
-                            sawSuccess = true
-                            break
-                        }
-                    }
-                } catch {
+                if http.statusCode == 429 {
+                    rateLimitedResponse = rateLimitedResponse ?? http
                     continue
                 }
+                
+                if http.statusCode == 401 {
+                    sawUnauthorized = true
+                    break
+                }
+                
+                if (200..<300).contains(http.statusCode),
+                   let limits = parseRestQuotaJson(data: data) {
+                    return .success(limits)
+                }
+            } catch {
+                continue
             }
         }
         
-        if sawSuccess { return .success(merged) }
         if let rateLimitedResponse { return .rateLimited(rateLimitedResponse) }
         return sawUnauthorized ? .unauthorized : .failed
     }
     
+    /// The quota service only returns the Gemini group when the request looks
+    /// like the current Antigravity CLI. Its user agent carries the mint
+    /// changelist (`cl=...`); without it the API silently drops Gemini and the
+    /// app would overwrite live values with nil/0%. Read the changelist from
+    /// the installed agy binary so it survives CLI updates.
+    private func currentAntigravityUserAgent() -> String {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "amd64"
+        #endif
+        let clientBuild = cachedClientBuildValue() ?? "1033148117"
+        return "antigravity/2.24.0 (aidev_client; os_type=darwin; arch=\(arch); cl=\(clientBuild))"
+    }
+    
+    private func cachedClientBuildValue() -> String? {
+        if let cached = stateLock.withLock({ cachedClientBuild }) {
+            return cached
+        }
+        guard let agyPath = findAgyExecutable() else { return nil }
+        let resolvedURL = URL(fileURLWithPath: agyPath).resolvingSymlinksInPath()
+        guard let data = try? Data(contentsOf: resolvedURL, options: [.mappedIfSafe]),
+              let build = Self.extractClientBuild(from: data) else {
+            return nil
+        }
+        stateLock.withLock { cachedClientBuild = build }
+        return build
+    }
+    
+    /// Extracts the mint changelist from the agy binary without converting the
+    /// whole (200+ MB) file to a String. Handles both markers present in the
+    /// current binary.
+    static func extractClientBuild(from data: Data) -> String? {
+        let markers = [Data("changelist ".utf8), Data("google_src/files/".utf8)]
+        for marker in markers {
+            guard let range = data.range(of: marker) else { continue }
+            var index = range.upperBound
+            var digits = [UInt8]()
+            while index < data.endIndex {
+                let byte = data[index]
+                guard byte >= 48, byte <= 57 else { break }
+                digits.append(byte)
+                index += 1
+            }
+            if digits.count >= 6, let value = String(bytes: digits, encoding: .utf8) {
+                return value
+            }
+        }
+        return nil
+    }
+    
+    /// Google AI Pro accounts have a Gemini group. A daily REST response that
+    /// only contains Claude/3P is incomplete; fill it from the agy CLI.
+    static func isMissingGeminiGroup(_ limits: GoogleAIGroupLimits) -> Bool {
+        limits.geminiWeeklyRemainingPercent == nil && limits.geminiFiveHourRemainingPercent == nil
+    }
+    
     /// Fills groups the primary response omitted without overwriting values it
-    /// already returned. The daily endpoint and the legacy cloud endpoint can
-    /// disagree, and the daily value is the fresher one for overlapping groups.
+    /// already returned. Used when the daily REST response is partial and the
+    /// CLI has the missing Gemini group.
     static func mergeMissingQuota(_ target: inout GoogleAIGroupLimits, from source: GoogleAIGroupLimits) {
         if target.geminiWeeklyRemainingPercent == nil, let value = source.geminiWeeklyRemainingPercent {
             target.geminiWeeklyRemainingPercent = value
