@@ -266,6 +266,38 @@ struct UsageCorrectnessTests {
         #expect(image.size.width > 0 && image.size.height > 0)
     }
     
+    // MARK: - Google AI Pro REST quota merging
+    
+    @Test("Fills groups omitted by the daily quota response without overwriting fresh values")
+    func mergesPartialQuotaResponses() {
+        // The daily endpoint can return only Claude/3P after a Gemini reset,
+        // while the legacy cloud endpoint still has the refreshed Gemini
+        // buckets. The daily Claude value must win; Gemini must be filled in.
+        var daily = GoogleAIGroupLimits(
+            claudeWeeklyRemainingPercent: 50,
+            claudeWeeklyResetString: "3d 7h",
+            claudeFiveHourRemainingPercent: 100,
+            claudeFiveHourResetString: "Quota available"
+        )
+        let cloud = GoogleAIGroupLimits(
+            geminiWeeklyRemainingPercent: 100,
+            geminiWeeklyResetString: "7d 0h",
+            geminiFiveHourRemainingPercent: 100,
+            geminiFiveHourResetString: "2h 0m",
+            claudeWeeklyRemainingPercent: 100,
+            claudeWeeklyResetString: "7d 0h",
+            claudeFiveHourRemainingPercent: 100,
+            claudeFiveHourResetString: "2h 0m"
+        )
+        
+        GoogleAIProvider.mergeMissingQuota(&daily, from: cloud)
+        
+        #expect(daily.geminiWeeklyRemainingPercent == 100)
+        #expect(daily.geminiFiveHourRemainingPercent == 100)
+        #expect(daily.claudeWeeklyRemainingPercent == 50)
+        #expect(daily.claudeWeeklyResetString == "3d 7h")
+    }
+    
     // MARK: - Google AI Pro trend sources
     
     @Test("Merges Antigravity CLI and ACP databases without double counting")

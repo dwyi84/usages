@@ -228,13 +228,21 @@ public final class GoogleAIProvider: @unchecked Sendable {
     }
     
     private func performRestQuotaRequest(accessToken: String) async -> RestFetchOutcome {
+        // The daily endpoint is authoritative for the buckets it returns, but
+        // after a quota reset it can omit the Gemini group entirely while still
+        // returning the Claude/3P group. The legacy cloud endpoint then has the
+        // fresh Gemini values. Query both and merge only the missing groups, so
+        // a partial daily response can no longer overwrite Gemini with nil/0%.
         let endpoints = [
             "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
             "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
         ]
         
         let projects = ["aicode-consumers", "default-cli-project", ""]
+        var merged = GoogleAIGroupLimits()
+        var sawSuccess = false
         var sawUnauthorized = false
+        var rateLimitedResponse: HTTPURLResponse?
         
         for urlStr in endpoints {
             guard let url = URL(string: urlStr) else { continue }
@@ -262,7 +270,8 @@ public final class GoogleAIProvider: @unchecked Sendable {
                     guard let http = response as? HTTPURLResponse else { continue }
                     
                     if http.statusCode == 429 {
-                        return .rateLimited(http)
+                        rateLimitedResponse = rateLimitedResponse ?? http
+                        continue
                     }
                     
                     if http.statusCode == 401 {
@@ -272,7 +281,9 @@ public final class GoogleAIProvider: @unchecked Sendable {
                     
                     if (200..<300).contains(http.statusCode) {
                         if let limits = parseRestQuotaJson(data: data) {
-                            return .success(limits)
+                            Self.mergeMissingQuota(&merged, from: limits)
+                            sawSuccess = true
+                            break
                         }
                     }
                 } catch {
@@ -281,7 +292,35 @@ public final class GoogleAIProvider: @unchecked Sendable {
             }
         }
         
+        if sawSuccess { return .success(merged) }
+        if let rateLimitedResponse { return .rateLimited(rateLimitedResponse) }
         return sawUnauthorized ? .unauthorized : .failed
+    }
+    
+    /// Fills groups the primary response omitted without overwriting values it
+    /// already returned. The daily endpoint and the legacy cloud endpoint can
+    /// disagree, and the daily value is the fresher one for overlapping groups.
+    static func mergeMissingQuota(_ target: inout GoogleAIGroupLimits, from source: GoogleAIGroupLimits) {
+        if target.geminiWeeklyRemainingPercent == nil, let value = source.geminiWeeklyRemainingPercent {
+            target.geminiWeeklyRemainingPercent = value
+            target.geminiWeeklyResetString = source.geminiWeeklyResetString
+        }
+        if target.geminiFiveHourRemainingPercent == nil, let value = source.geminiFiveHourRemainingPercent {
+            target.geminiFiveHourRemainingPercent = value
+            target.geminiFiveHourResetString = source.geminiFiveHourResetString
+        }
+        if target.claudeWeeklyRemainingPercent == nil, let value = source.claudeWeeklyRemainingPercent {
+            target.claudeWeeklyRemainingPercent = value
+            target.claudeWeeklyResetString = source.claudeWeeklyResetString
+        }
+        if target.claudeFiveHourRemainingPercent == nil, let value = source.claudeFiveHourRemainingPercent {
+            target.claudeFiveHourRemainingPercent = value
+            target.claudeFiveHourResetString = source.claudeFiveHourResetString
+        }
+        if target.argonWeeklyRemainingPercent == nil, let value = source.argonWeeklyRemainingPercent {
+            target.argonWeeklyRemainingPercent = value
+            target.argonWeeklyResetString = source.argonWeeklyResetString
+        }
     }
     
     private func handleRateLimit(response: HTTPURLResponse) {
