@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Network
 
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -8,6 +9,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var popover = NSPopover()
     private let usageManager = UsageManager.shared
+    private let pathMonitor = NWPathMonitor()
+    private var lastPathSatisfied: Bool?
     
     public func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
@@ -49,8 +52,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
+                // The network is usually not up yet right after wake.
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
                 await self?.usageManager.refreshAll()
             }
+        }
+        startNetworkMonitor()
+    }
+    
+    /// Starts watching connectivity so usage refreshes as soon as the network
+    /// comes back (e.g. after Wi-Fi reconnects) instead of waiting for the timer.
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            Task { @MainActor in
+                self?.handlePathUpdate(satisfied: satisfied)
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "aiusages.netmonitor"))
+    }
+    
+    /// Refreshes only on an unsatisfied → satisfied transition; the initial
+    /// callback (nil previous state) is ignored.
+    private func handlePathUpdate(satisfied: Bool) {
+        let recovered = lastPathSatisfied == false && satisfied
+        lastPathSatisfied = satisfied
+        guard recovered else { return }
+        Task {
+            // Give DNS/routing a moment to settle.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await usageManager.refreshAll()
         }
     }
     

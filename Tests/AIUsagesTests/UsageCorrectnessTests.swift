@@ -396,4 +396,29 @@ struct UsageCorrectnessTests {
     private struct TestDBError: Error {
         let message: String
     }
+    
+    // MARK: - Rate limit / metric migration
+    
+    @Test("Parses Retry-After seconds and HTTP dates")
+    func parsesRetryAfter() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(GoogleAIProvider.retryAfterInterval(from: "120", now: now) == 120)
+        #expect(GoogleAIProvider.retryAfterInterval(from: "99999", now: now) == 3600)
+        #expect(GoogleAIProvider.retryAfterInterval(from: "garbage", now: now) == nil)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        let future = formatter.string(from: now.addingTimeInterval(90))
+        let past = formatter.string(from: now.addingTimeInterval(-90))
+        #expect(abs((GoogleAIProvider.retryAfterInterval(from: future, now: now) ?? 0) - 90) < 1)
+        #expect(GoogleAIProvider.retryAfterInterval(from: past, now: now) == 0)
+    }
+    
+    @Test("Migrates the retired Argon metric selection")
+    func migratesArgonMetricKey() {
+        #expect(AppSettings.migratedMetricKey("google_argon_weekly", providerId: "google_ai") == "google_gemini_weekly")
+        #expect(AppSettings.migratedMetricKey("google_gemini_5h", providerId: "google_ai") == "google_gemini_5h")
+        #expect(AppSettings.migratedMetricKey("google_argon_weekly", providerId: "opencode") == "google_argon_weekly")
+    }
 }

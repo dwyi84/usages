@@ -569,9 +569,18 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(selectedMetricKeys, forKey: "selectedMetricKeys") }
     }
     
+    /// Maps metric keys of retired quota groups onto their successors.
+    /// Google merged the Argon group into "Gemini Models".
+    static func migratedMetricKey(_ key: String, providerId: String) -> String {
+        if providerId == "google_ai" && key == "google_argon_weekly" {
+            return "google_gemini_weekly"
+        }
+        return key
+    }
+    
     public func selectedMetricKey(for providerId: String) -> String {
         if let key = selectedMetricKeys[providerId], !key.isEmpty {
-            return key
+            return Self.migratedMetricKey(key, providerId: providerId)
         }
         if providerId == "opencode" { return "opencode_5h" }
         if providerId == "google_ai" { return "google_gemini_5h" }
@@ -682,7 +691,10 @@ public final class AppSettings: ObservableObject {
         
         self.googleBillingDayOfMonth = defaults.integer(forKey: "googleBillingDayOfMonth")
         self.providerMetricDisplay = defaults.dictionary(forKey: "providerMetricDisplay") as? [String: String] ?? [:]
-        self.selectedMetricKeys = defaults.dictionary(forKey: "selectedMetricKeys") as? [String: String] ?? [:]
+        let storedKeys = defaults.dictionary(forKey: "selectedMetricKeys") as? [String: String] ?? [:]
+        self.selectedMetricKeys = storedKeys.reduce(into: [:]) { result, entry in
+            result[entry.key] = Self.migratedMetricKey(entry.value, providerId: entry.key)
+        }
     }
     
     public func moveProviderUp(id: String) {

@@ -52,9 +52,8 @@ public final class GoogleAIProvider: @unchecked Sendable {
         }
         
         // Rate limit 중이면 캐시 반환
-        if let until = rateLimitUntil, Date() < until {
-            let snapshot = buildSnapshot(status: .rateLimited)
-            return snapshot
+        if isRateLimited() {
+            return buildSnapshot(status: .rateLimited)
         }
         
         // 1. 직접 경량 REST API 호출 시도 (0.2~0.3초 초고속, 배터리 절약)
@@ -67,28 +66,25 @@ public final class GoogleAIProvider: @unchecked Sendable {
                 if let cliLimits = await fetchViaAgyCli() {
                     var merged = directLimits
                     Self.mergeMissingQuota(&merged, from: cliLimits)
-                    cachedLimits = merged
-                    rateLimitUntil = nil
+                    storeLimits(merged)
                     return buildSnapshot(status: .normal)
                 }
                 // Partial REST and no CLI data: keep the last known snapshot
                 // rather than overwriting live Gemini values with 0%.
                 return buildSnapshot(status: .warning)
             }
-            cachedLimits = directLimits
-            rateLimitUntil = nil
+            storeLimits(directLimits)
             return buildSnapshot(status: .normal)
         }
         
         // REST가 429를 받아 rate limit 상태가 되었다면 agy 폴백도 건너뛴다.
-        if let until = rateLimitUntil, Date() < until {
+        if isRateLimited() {
             return buildSnapshot(status: .rateLimited)
         }
         
         // 2. REST 실패 시 로컬 agy CLI 프로세스 폴백 시도
         if let cliLimits = await fetchViaAgyCli() {
-            cachedLimits = cliLimits
-            rateLimitUntil = nil
+            storeLimits(cliLimits)
             return buildSnapshot(status: .normal)
         }
         
@@ -378,12 +374,42 @@ public final class GoogleAIProvider: @unchecked Sendable {
         }
     }
     
+    /// Whether a previous 429 response still requires us to back off.
+    private func isRateLimited() -> Bool {
+        stateLock.withLock {
+            if let until = rateLimitUntil { return Date() < until }
+            return false
+        }
+    }
+    
+    /// Stores freshly fetched limits and clears any rate-limit back-off.
+    private func storeLimits(_ limits: GoogleAIGroupLimits) {
+        stateLock.withLock {
+            cachedLimits = limits
+            rateLimitUntil = nil
+        }
+    }
+    
+    /// Parses a `Retry-After` header given either as delta-seconds or as an
+    /// HTTP date. Returns nil when it is neither; the result is clamped to 1h.
+    static func retryAfterInterval(from header: String, now: Date = Date()) -> TimeInterval? {
+        let trimmed = header.trimmingCharacters(in: .whitespaces)
+        if let seconds = Double(trimmed), seconds >= 0 {
+            return min(seconds, 3600)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let date = formatter.date(from: trimmed) else { return nil }
+        return min(max(0, date.timeIntervalSince(now)), 3600)
+    }
+    
     private func handleRateLimit(response: HTTPURLResponse) {
-        if let retryHeader = response.value(forHTTPHeaderField: "Retry-After"),
-           let seconds = Double(retryHeader) {
+        let header = response.value(forHTTPHeaderField: "Retry-After")
+        let seconds = header.flatMap { Self.retryAfterInterval(from: $0) } ?? 300 // 기본 5분 대기
+        stateLock.withLock {
             rateLimitUntil = Date().addingTimeInterval(seconds)
-        } else {
-            rateLimitUntil = Date().addingTimeInterval(300) // 기본 5분 대기
         }
     }
     
@@ -447,9 +473,13 @@ public final class GoogleAIProvider: @unchecked Sendable {
     // MARK: - CLI Fallback Engine
     @discardableResult
     private func fetchViaAgyCli() async -> GoogleAIGroupLimits? {
-        guard !isFetching else { return cachedLimits }
-        isFetching = true
-        defer { isFetching = false }
+        let acquired = stateLock.withLock { () -> Bool in
+            if isFetching { return false }
+            isFetching = true
+            return true
+        }
+        guard acquired else { return stateLock.withLock { cachedLimits } }
+        defer { stateLock.withLock { isFetching = false } }
         
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -480,7 +510,7 @@ public final class GoogleAIProvider: @unchecked Sendable {
                     if let parsed = self.parseAgyJson(data: data) {
                         self.stateLock.lock()
                         self.lastAgyFullFetchDate = Date()
-                        self.cachedLimits = parsed
+                        self.stateLock.withLock { self.cachedLimits = parsed }
                         self.stateLock.unlock()
                         continuation.resume(returning: parsed)
                         return
