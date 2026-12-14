@@ -221,12 +221,12 @@ def _oauth_client_candidates(
     if binary:
         try:
             data = Path(binary).resolve().read_bytes()
-            ids = [m.decode("ascii") for m in _CLIENT_ID_RE.findall(data)]
-            secs = [m.decode("ascii") for m in _CLIENT_SECRET_RE.findall(data)]
-            agy_pairs = list(zip(ids, secs))
-            agy_pairs.sort(key=lambda pair: 0 if pair[0].startswith("1071") else 1)
-            for cid, csec in agy_pairs:
-                add(cid, csec)
+            ids = list(dict.fromkeys(m.decode("ascii") for m in _CLIENT_ID_RE.findall(data)))
+            secs = list(dict.fromkeys(m.decode("ascii") for m in _CLIENT_SECRET_RE.findall(data)))
+            ids.sort(key=lambda cid: 0 if cid.startswith("1071") else 1)
+            for cid in ids:
+                for csec in secs:
+                    add(cid, csec)
         except OSError as exc:
             log.debug("failed reading agy binary for OAuth client: %s", exc)
 

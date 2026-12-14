@@ -181,9 +181,27 @@ struct UsageCorrectnessTests {
         binary.append(Data("\(id1)\0\(id2)\0\(sec1)\0\(sec2)".utf8))
         
         let pairs = GoogleAIProvider.extractOAuthClients(fromBinaryData: binary)
-        #expect(pairs.count == 2)
+        #expect(pairs.count == 4)
         #expect(pairs.first?.clientId == id2)
-        #expect(pairs.first?.clientSecret == sec2)
+        #expect(pairs.contains { $0.clientId == id2 && $0.clientSecret == sec2 })
+    }
+
+    @Test("Pairs mismatched OAuth client ID and secret counts")
+    func pairsMismatchedOAuthCounts() {
+        let clientDomain = ["apps", "googleusercontent", "com"].joined(separator: ".")
+        let secretPrefix = "GOCSPX" + "-"
+        let id1 = "884354000001-" + String(repeating: "a", count: 32) + "." + clientDomain
+        let id2 = "107100000002-" + String(repeating: "b", count: 32) + "." + clientDomain
+        let sec1 = secretPrefix + String(repeating: "1", count: 28)
+        let sec2 = secretPrefix + String(repeating: "2", count: 28)
+        let sec3 = secretPrefix + String(repeating: "3", count: 28)
+        var binary = Data([0x00])
+        binary.append(Data("\(id1)\0\(id2)\0\(sec1)\0\(sec2)\0\(sec3)".utf8))
+
+        let pairs = GoogleAIProvider.extractOAuthClients(fromBinaryData: binary)
+        #expect(pairs.count == 6)
+        #expect(pairs.prefix(3).allSatisfy { $0.clientId == id2 })
+        #expect(pairs.contains { $0.clientId == id2 && $0.clientSecret == sec3 })
     }
     
     @Test("Parses two-group Google policy without standalone Argon group")

@@ -508,10 +508,10 @@ public final class GoogleAIProvider: @unchecked Sendable {
                     
                     let data = outPipe.fileHandleForReading.readDataToEndOfFile()
                     if let parsed = self.parseAgyJson(data: data) {
-                        self.stateLock.lock()
-                        self.lastAgyFullFetchDate = Date()
-                        self.stateLock.withLock { self.cachedLimits = parsed }
-                        self.stateLock.unlock()
+                        self.stateLock.withLock {
+                            self.lastAgyFullFetchDate = Date()
+                            self.cachedLimits = parsed
+                        }
                         continuation.resume(returning: parsed)
                         return
                     }
@@ -610,17 +610,40 @@ public final class GoogleAIProvider: @unchecked Sendable {
             return []
         }
         let nsText = text as NSString
-        let ids = idRegex.matches(in: text, range: fullRange).map { nsText.substring(with: $0.range) }
-        let secrets = secretRegex.matches(in: text, range: fullRange).map { nsText.substring(with: $0.range) }
-        
-        var pairs = Array(zip(ids, secrets)).map { (clientId: $0.0, clientSecret: $0.1) }
-        pairs.sort { lhs, rhs in
-            let lPreferred = lhs.clientId.hasPrefix("1071")
-            let rPreferred = rhs.clientId.hasPrefix("1071")
+        var uniqueIds: [String] = []
+        var seenIds = Set<String>()
+        for match in idRegex.matches(in: text, range: fullRange) {
+            let cid = nsText.substring(with: match.range)
+            if seenIds.insert(cid).inserted {
+                uniqueIds.append(cid)
+            }
+        }
+        var uniqueSecrets: [String] = []
+        var seenSecrets = Set<String>()
+        for match in secretRegex.matches(in: text, range: fullRange) {
+            let csec = nsText.substring(with: match.range)
+            if seenSecrets.insert(csec).inserted {
+                uniqueSecrets.append(csec)
+            }
+        }
+
+        // Go binaries store IDs and secrets in separate string tables whose
+        // counts and order may differ, so zip() misaligns them. Try every
+        // (id, secret) pair, prioritizing 1071* client IDs.
+        let orderedIds = uniqueIds.sorted { lhs, rhs in
+            let lPreferred = lhs.hasPrefix("1071")
+            let rPreferred = rhs.hasPrefix("1071")
             if lPreferred != rPreferred {
                 return lPreferred
             }
             return false
+        }
+        var pairs: [(clientId: String, clientSecret: String)] = []
+        pairs.reserveCapacity(orderedIds.count * uniqueSecrets.count)
+        for cid in orderedIds {
+            for csec in uniqueSecrets {
+                pairs.append((clientId: cid, clientSecret: csec))
+            }
         }
         return pairs
     }
